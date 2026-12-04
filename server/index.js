@@ -5,16 +5,26 @@ import express from 'express'
 import cors from 'cors'
 import jwt from 'jsonwebtoken'
 import bcrypt from 'bcryptjs'
-import { db, newPickupCode } from './db.js'
+import { db, initializeDatabase, newPickupCode } from './db.js'
 import { DELIVERY_FEE, PAYMENT_METHODS, PO_BATCH } from './products.js'
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url))
 const app = express()
 const PORT = Number(process.env.PORT) || 4000
-const JWT_SECRET = process.env.JWT_SECRET || 'cheesecake-kita-dev-secret'
+const JWT_SECRET = process.env.JWT_SECRET || (process.env.NODE_ENV === 'production' ? '' : 'cheesecake-kita-dev-secret')
+if (!JWT_SECRET) throw new Error('JWT_SECRET harus diatur di environment production.')
 
 app.use(cors())
 app.use(express.json())
+app.use('/api', async (_req, res, next) => {
+  try {
+    await initializeDatabase()
+    next()
+  } catch (error) {
+    console.error('[database]', error)
+    res.status(503).json({ message: 'Database belum siap. Periksa konfigurasi DATABASE_URL.' })
+  }
+})
 
 /* ---------------- Helpers ---------------- */
 
@@ -31,19 +41,20 @@ function parseProduct(row) {
   }
 }
 
-function auth(req, res, next) {
+async function auth(req, res, next) {
   const header = req.headers.authorization || ''
   const token = header.startsWith('Bearer ') ? header.slice(7) : null
   if (!token) return res.status(401).json({ message: 'Silakan masuk terlebih dahulu.' })
+  let payload
   try {
-    const payload = jwt.verify(token, JWT_SECRET)
-    const user = db.prepare('SELECT * FROM users WHERE id = ?').get(payload.id)
-    if (!user) return res.status(401).json({ message: 'Sesi tidak valid, silakan masuk kembali.' })
-    req.user = user
-    next()
+    payload = jwt.verify(token, JWT_SECRET)
   } catch {
     return res.status(401).json({ message: 'Sesi telah berakhir, silakan masuk kembali.' })
   }
+  const user = await db.one('SELECT * FROM users WHERE id = ?', payload.id)
+  if (!user) return res.status(401).json({ message: 'Sesi tidak valid, silakan masuk kembali.' })
+  req.user = user
+  next()
 }
 
 function sellerOnly(req, res, next) {
@@ -53,8 +64,8 @@ function sellerOnly(req, res, next) {
   next()
 }
 
-function findProduct(id) {
-  return parseProduct(db.prepare('SELECT * FROM products WHERE id = ?').get(Number(id)))
+async function findProduct(id) {
+  return parseProduct(await db.one('SELECT * FROM products WHERE id = ?', Number(id)))
 }
 
 function unitPrice(product, variantName) {
@@ -75,8 +86,8 @@ const STATUS_FLOW = {
   delivery: ['Menunggu Konfirmasi Penjual', 'Sedang Dibuat', 'Pengemasan', 'Dalam Pengiriman', 'Selesai'],
 }
 
-function getOrderForUser(id, userId) {
-  return db.prepare('SELECT * FROM orders WHERE id = ? AND user_id = ?').get(Number(id), userId)
+async function getOrderForUser(id, userId) {
+  return db.one('SELECT * FROM orders WHERE id = ? AND user_id = ?', Number(id), userId)
 }
 
 function nextStatusOf(order) {
@@ -87,20 +98,25 @@ function nextStatusOf(order) {
 
 const phoneOk = (phone) => String(phone || '').replace(/[^0-9]/g, '').length >= 8
 
-const slotUsage = (date, time, excludeOrderId = 0) =>
-  db
-    .prepare(
-      `SELECT COALESCE(SUM(quantity), 0) AS boxes FROM orders
-       WHERE schedule_date = ? AND schedule_time = ? AND status != 'Dibatalkan' AND id != ?`,
-    )
-    .get(date, time, excludeOrderId).boxes
+const slotUsage = async (date, time, excludeOrderId = 0) =>
+  Number(
+    (
+      await db.one(
+        `SELECT COALESCE(SUM(quantity), 0) AS boxes FROM orders
+         WHERE schedule_date = ? AND schedule_time = ? AND status != 'Dibatalkan' AND id != ?`,
+        date,
+        time,
+        excludeOrderId,
+      )
+    ).boxes,
+  )
 
 /** Alasan jadwal ditolak, atau null bila masih valid. */
-function scheduleProblemFor(date, time, quantity, excludeOrderId = 0) {
+async function scheduleProblemFor(date, time, quantity, excludeOrderId = 0) {
   if (Date.now() > new Date(PO_BATCH.closeAt).getTime()) return 'Pre-order batch ini sudah ditutup.'
   if (!PO_BATCH.pickupDates.includes(date)) return 'Tanggal jadwal di luar periode pickup batch ini.'
   if (!PO_BATCH.slots.includes(time)) return 'Slot jam tidak tersedia.'
-  if (slotUsage(date, time, excludeOrderId) + quantity > PO_BATCH.slotCapacity) {
+  if ((await slotUsage(date, time, excludeOrderId)) + quantity > PO_BATCH.slotCapacity) {
     return `Slot ${time} sudah penuh. Pilih jam atau tanggal lain.`
   }
   return null
@@ -129,7 +145,7 @@ function parseVariants(input) {
 
 /* ---------------- Auth ---------------- */
 
-app.post('/api/auth/register', (req, res) => {
+app.post('/api/auth/register', async (req, res) => {
   const name = String(req.body.name || '').trim()
   const email = String(req.body.email || '').trim().toLowerCase()
   const phone = String(req.body.phone || '').trim()
@@ -140,22 +156,26 @@ app.post('/api/auth/register', (req, res) => {
   if (!phoneOk(phone)) return res.status(400).json({ message: 'Nomor HP minimal 8 digit angka.' })
   if (password.length < 6) return res.status(400).json({ message: 'Password minimal 6 karakter.' })
 
-  const exists = db.prepare('SELECT id FROM users WHERE email = ?').get(email)
+  const exists = await db.one('SELECT id FROM users WHERE email = ?', email)
   if (exists) return res.status(409).json({ message: 'Email sudah terdaftar. Silakan masuk.' })
 
-  const info = db
-    .prepare('INSERT INTO users (name, email, phone, password_hash) VALUES (?, ?, ?, ?)')
-    .run(name, email, phone, bcrypt.hashSync(password, 10))
-  const user = db.prepare('SELECT * FROM users WHERE id = ?').get(info.lastInsertRowid)
+  const result = await db.execute(
+    'INSERT INTO users (name, email, phone, password_hash) VALUES (?, ?, ?, ?) RETURNING id',
+    name,
+    email,
+    phone,
+    bcrypt.hashSync(password, 10),
+  )
+  const user = await db.one('SELECT * FROM users WHERE id = ?', result.rows[0].id)
   res.status(201).json({ token: signToken(user), user: publicUser(user) })
 })
 
-app.post('/api/auth/login', (req, res) => {
+app.post('/api/auth/login', async (req, res) => {
   const email = String(req.body.email || '').trim().toLowerCase()
   const password = String(req.body.password || '')
   if (!email || !password) return res.status(400).json({ message: 'Email dan password wajib diisi.' })
 
-  const user = db.prepare('SELECT * FROM users WHERE email = ?').get(email)
+  const user = await db.one('SELECT * FROM users WHERE email = ?', email)
   if (!user || !bcrypt.compareSync(password, user.password_hash)) {
     return res.status(401).json({ message: 'Email atau password salah.' })
   }
@@ -168,22 +188,22 @@ app.get('/api/auth/me', auth, (req, res) => {
 
 /* ---------------- Produk ---------------- */
 
-app.get('/api/products', (_req, res) => {
-  const rows = db.prepare('SELECT * FROM products ORDER BY bestseller DESC, id ASC').all()
+app.get('/api/products', async (_req, res) => {
+  const rows = await db.many('SELECT * FROM products ORDER BY bestseller DESC, id ASC')
   res.json({ products: rows.map(parseProduct) })
 })
 
-app.get('/api/products/:slug', (req, res) => {
-  const product = parseProduct(db.prepare('SELECT * FROM products WHERE slug = ?').get(req.params.slug))
+app.get('/api/products/:slug', async (req, res) => {
+  const product = parseProduct(await db.one('SELECT * FROM products WHERE slug = ?', req.params.slug))
   if (!product) return res.status(404).json({ message: 'Produk tidak ditemukan.' })
   res.json({ product })
 })
 
-app.get('/api/schedule', (_req, res) => {
+app.get('/api/schedule', async (_req, res) => {
   const slots = []
   for (const date of PO_BATCH.pickupDates) {
     for (const time of PO_BATCH.slots) {
-      slots.push({ date, time, remaining: Math.max(0, PO_BATCH.slotCapacity - slotUsage(date, time)) })
+      slots.push({ date, time, remaining: Math.max(0, PO_BATCH.slotCapacity - (await slotUsage(date, time))) })
     }
   }
   res.json({ closeAt: PO_BATCH.closeAt, capacity: PO_BATCH.slotCapacity, slots })
@@ -191,15 +211,16 @@ app.get('/api/schedule', (_req, res) => {
 
 /* ---------------- Pesanan ---------------- */
 
-app.get('/api/orders', auth, (req, res) => {
-  const orders = db
-    .prepare('SELECT * FROM orders WHERE user_id = ? ORDER BY datetime(created_at) DESC, id DESC')
-    .all(req.user.id)
+app.get('/api/orders', auth, async (req, res) => {
+  const orders = await db.many(
+    'SELECT * FROM orders WHERE user_id = ? ORDER BY created_at DESC, id DESC',
+    req.user.id,
+  )
   res.json({ orders })
 })
 
-app.post('/api/orders', auth, (req, res) => {
-  const product = findProduct(req.body.productId)
+app.post('/api/orders', auth, async (req, res) => {
+  const product = await findProduct(req.body.productId)
   if (!product) return res.status(404).json({ message: 'Produk tidak ditemukan.' })
 
   const variant = String(req.body.variant || '')
@@ -221,7 +242,7 @@ app.post('/api/orders', auth, (req, res) => {
   if (quantity > product.stock) {
     return res.status(400).json({ message: `Stok tersisa ${product.stock}. Kurangi jumlah pesanan.` })
   }
-  const scheduleProblem = scheduleProblemFor(scheduleDate, scheduleTime, quantity)
+  const scheduleProblem = await scheduleProblemFor(scheduleDate, scheduleTime, quantity)
   if (scheduleProblem) return res.status(400).json({ message: scheduleProblem })
   if (deliveryMethod === 'delivery') {
     if (address.length < 10) return res.status(400).json({ message: 'Alamat pengiriman minimal 10 karakter.' })
@@ -233,19 +254,23 @@ app.post('/api/orders', auth, (req, res) => {
   }
 
   const money = orderTotal(product, variant, quantity, deliveryMethod)
+  const pickupCode = await newPickupCode()
 
-  const insertOrder = db.prepare(
-    `INSERT INTO orders
-              (user_id, product_id, product_name, product_image, variant, quantity, total_price,
-         delivery_method, schedule_date, schedule_time, address, recipient_name, recipient_phone,
-         payment_method, status, pickup_code)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'Menunggu Konfirmasi Penjual', ?)`,
-  )
-
-  // Kurangi stok produk setiap pesanan masuk, dalam satu transaksi dengan insert.
-  const createOrder = db.transaction(() => {
-    db.prepare('UPDATE products SET stock = stock - ? WHERE id = ?').run(quantity, product.id)
-    return insertOrder.run(
+  const order = await db.transaction(async (transaction) => {
+    const stockUpdate = await transaction.execute(
+      'UPDATE products SET stock = stock - ? WHERE id = ? AND stock >= ?',
+      quantity,
+      product.id,
+      quantity,
+    )
+    if (stockUpdate.rowCount === 0) return null
+    const inserted = await transaction.execute(
+      `INSERT INTO orders
+       (user_id, product_id, product_name, product_image, variant, quantity, total_price,
+        delivery_method, schedule_date, schedule_time, address, recipient_name, recipient_phone,
+        payment_method, status, pickup_code)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'Menunggu Konfirmasi Penjual', ?)
+       RETURNING *`,
       req.user.id,
       product.id,
       product.name,
@@ -260,23 +285,24 @@ app.post('/api/orders', auth, (req, res) => {
       recipientName || req.user.name,
       recipientPhone || req.user.phone,
       paymentMethod,
-      newPickupCode(),
+      pickupCode,
     )
+    return inserted.rows[0]
   })
-
-  const info = createOrder()
-  const order = db.prepare('SELECT * FROM orders WHERE id = ?').get(info.lastInsertRowid)
+  if (!order) return res.status(400).json({ message: 'Stok produk baru saja berubah. Muat ulang halaman dan coba lagi.' })
   res.status(201).json({ order })
 })
 
-app.put('/api/orders/:id', auth, (req, res) => {
-  const order = getOrderForUser(req.params.id, req.user.id)
+app.put('/api/orders/:id', auth, async (req, res) => {
+  const order = await getOrderForUser(req.params.id, req.user.id)
   if (!order) return res.status(404).json({ message: 'Pesanan tidak ditemukan.' })
   if (order.status !== 'Menunggu Konfirmasi Penjual') {
     return res.status(400).json({ message: 'Pesanan sudah diproses penjual dan tidak bisa diubah.' })
   }
 
-  const product = findProduct(order.product_id) || parseProduct(db.prepare('SELECT * FROM products WHERE name = ?').get(order.product_name))
+  const product =
+    (await findProduct(order.product_id)) ||
+    parseProduct(await db.one('SELECT * FROM products WHERE name = ?', order.product_name))
   if (!product) return res.status(404).json({ message: 'Produk tidak ditemukan.' })
 
   const variant = String(req.body.variant ?? order.variant)
@@ -302,7 +328,7 @@ app.put('/api/orders/:id', auth, (req, res) => {
       message: `Stok tersisa ${product.stock + order.quantity} box untuk produk ini. Kurangi jumlah pesanan.`,
     })
   }
-  const scheduleProblem = scheduleProblemFor(scheduleDate, scheduleTime, quantity, order.id)
+  const scheduleProblem = await scheduleProblemFor(scheduleDate, scheduleTime, quantity, order.id)
   if (scheduleProblem) return res.status(400).json({ message: scheduleProblem })
   if (deliveryMethod === 'delivery') {
     if (address.length < 10) return res.status(400).json({ message: 'Alamat pengiriman minimal 10 karakter.' })
@@ -315,16 +341,18 @@ app.put('/api/orders/:id', auth, (req, res) => {
 
   const money = orderTotal(product, variant, quantity, deliveryMethod)
 
-  const updateOrder = db.prepare(
-    `UPDATE orders SET variant = ?, quantity = ?, total_price = ?, delivery_method = ?,
+  const updatedOrder = await db.transaction(async (transaction) => {
+    const stockUpdate = await transaction.execute(
+      'UPDATE products SET stock = stock - ? WHERE id = ? AND stock >= ?',
+      stockDelta,
+      product.id,
+      Math.max(0, stockDelta),
+    )
+    if (stockUpdate.rowCount === 0) return null
+    const updated = await transaction.execute(
+      `UPDATE orders SET variant = ?, quantity = ?, total_price = ?, delivery_method = ?,
        schedule_date = ?, schedule_time = ?, address = ?, recipient_name = ?, recipient_phone = ?, payment_method = ?
-     WHERE id = ?`,
-  )
-
-  // Sesuaikan stok dengan selisih jumlah pesanan lama dan baru.
-  const applyUpdate = db.transaction(() => {
-    db.prepare('UPDATE products SET stock = stock - ? WHERE id = ?').run(stockDelta, product.id)
-    return updateOrder.run(
+       WHERE id = ? RETURNING *`,
       variant,
       quantity,
       money.total,
@@ -337,71 +365,71 @@ app.put('/api/orders/:id', auth, (req, res) => {
       paymentMethod,
       order.id,
     )
+    return updated.rows[0]
   })
-
-  applyUpdate()
-  res.json({ order: db.prepare('SELECT * FROM orders WHERE id = ?').get(order.id) })
+  if (!updatedOrder) return res.status(400).json({ message: 'Stok produk baru saja berubah. Muat ulang halaman dan coba lagi.' })
+  res.json({ order: updatedOrder })
 })
 
-app.post('/api/orders/:id/cancel', auth, (req, res) => {
-  const order = getOrderForUser(req.params.id, req.user.id)
+app.post('/api/orders/:id/cancel', auth, async (req, res) => {
+  const order = await getOrderForUser(req.params.id, req.user.id)
   if (!order) return res.status(404).json({ message: 'Pesanan tidak ditemukan.' })
   if (order.status === 'Dibatalkan') return res.status(400).json({ message: 'Pesanan sudah dibatalkan.' })
   if (order.status === 'Selesai') return res.status(400).json({ message: 'Pesanan selesai tidak dapat dibatalkan.' })
   const reason = String(req.body.reason || '').trim()
   if (reason.length < 5) return res.status(400).json({ message: 'Alasan pembatalan minimal 5 karakter.' })
   // Stok dikembalikan karena pesanan dibatalkan.
-  const cancelOrder = db.transaction(() => {
-    db.prepare("UPDATE orders SET status = 'Dibatalkan', cancel_reason = ? WHERE id = ?").run(reason, order.id)
+  const canceledOrder = await db.transaction(async (transaction) => {
+    const updated = await transaction.execute(
+      "UPDATE orders SET status = 'Dibatalkan', cancel_reason = ? WHERE id = ? RETURNING *",
+      reason,
+      order.id,
+    )
     if (order.product_id) {
-      db.prepare('UPDATE products SET stock = stock + ? WHERE id = ?').run(order.quantity, order.product_id)
+      await transaction.execute('UPDATE products SET stock = stock + ? WHERE id = ?', order.quantity, order.product_id)
     }
+    return updated.rows[0]
   })
 
-  cancelOrder()
-  res.json({ order: db.prepare('SELECT * FROM orders WHERE id = ?').get(order.id) })
+  res.json({ order: canceledOrder })
 })
 
 // Penyelesaian pesanan hanya bisa dikonfirmasi oleh pembeli pemilik pesanan.
-app.post('/api/orders/:id/complete', auth, (req, res) => {
-  const order = getOrderForUser(req.params.id, req.user.id)
+app.post('/api/orders/:id/complete', auth, async (req, res) => {
+  const order = await getOrderForUser(req.params.id, req.user.id)
   if (!order) return res.status(404).json({ message: 'Pesanan tidak ditemukan.' })
   if (order.status !== 'Siap Diambil' && order.status !== 'Dalam Pengiriman') {
     return res.status(400).json({ message: 'Pesanan belum siap diselesaikan.' })
   }
-  db.prepare("UPDATE orders SET status = 'Selesai' WHERE id = ?").run(order.id)
-  res.json({ order: db.prepare('SELECT * FROM orders WHERE id = ?').get(order.id) })
+  const updated = await db.one("UPDATE orders SET status = 'Selesai' WHERE id = ? RETURNING *", order.id)
+  res.json({ order: updated })
 })
 
 /* ---------------- Penjual ---------------- */
 
-app.get('/api/seller/orders', auth, sellerOnly, (_req, res) => {
-  const orders = db
-    .prepare(
-      `SELECT o.*, u.name AS customer_name, u.email AS customer_email, u.phone AS customer_phone
-       FROM orders o JOIN users u ON u.id = o.user_id
-       ORDER BY datetime(o.created_at) DESC, o.id DESC`,
-    )
-    .all()
+app.get('/api/seller/orders', auth, sellerOnly, async (_req, res) => {
+  const orders = await db.many(
+    `SELECT o.*, u.name AS customer_name, u.email AS customer_email, u.phone AS customer_phone
+     FROM orders o JOIN users u ON u.id = o.user_id
+     ORDER BY o.created_at DESC, o.id DESC`,
+  )
   res.json({ orders })
 })
 
-app.get('/api/seller/complaints', auth, sellerOnly, (_req, res) => {
-  const complaints = db
-    .prepare(
-      `SELECT c.*, o.product_name, o.status AS order_status,
-              u.name AS customer_name, u.phone AS customer_phone
-       FROM complaints c
-       JOIN orders o ON o.id = c.order_id
-       JOIN users u ON u.id = c.user_id
-       ORDER BY datetime(c.created_at) DESC, c.id DESC`,
-    )
-    .all()
+app.get('/api/seller/complaints', auth, sellerOnly, async (_req, res) => {
+  const complaints = await db.many(
+    `SELECT c.*, o.product_name, o.status AS order_status,
+            u.name AS customer_name, u.phone AS customer_phone
+     FROM complaints c
+     JOIN orders o ON o.id = c.order_id
+     JOIN users u ON u.id = c.user_id
+     ORDER BY c.created_at DESC, c.id DESC`,
+  )
   res.json({ complaints })
 })
 
-app.patch('/api/seller/complaints/:id', auth, sellerOnly, (req, res) => {
-  const complaint = db.prepare('SELECT * FROM complaints WHERE id = ?').get(Number(req.params.id))
+app.patch('/api/seller/complaints/:id', auth, sellerOnly, async (req, res) => {
+  const complaint = await db.one('SELECT * FROM complaints WHERE id = ?', Number(req.params.id))
   if (!complaint) return res.status(404).json({ message: 'Komplain tidak ditemukan.' })
 
   const status = String(req.body.status ?? complaint.status)
@@ -414,11 +442,16 @@ app.patch('/api/seller/complaints/:id', auth, sellerOnly, (req, res) => {
     return res.status(400).json({ message: 'Tanggapan maksimal 500 karakter.' })
   }
 
-  db.prepare('UPDATE complaints SET status = ?, response = ? WHERE id = ?').run(status, response, complaint.id)
-  res.json({ complaint: db.prepare('SELECT * FROM complaints WHERE id = ?').get(complaint.id) })
+  const updated = await db.one(
+    'UPDATE complaints SET status = ?, response = ? WHERE id = ? RETURNING *',
+    status,
+    response,
+    complaint.id,
+  )
+  res.json({ complaint: updated })
 })
 
-app.post('/api/seller/products', auth, sellerOnly, (req, res) => {
+app.post('/api/seller/products', auth, sellerOnly, async (req, res) => {
   const name = String(req.body.name || '').trim()
   const price = Number(req.body.price)
   const promoPrice = Number(req.body.promo_price)
@@ -456,23 +489,30 @@ app.post('/api/seller/products', auth, sellerOnly, (req, res) => {
   const baseSlug = slugify(name)
   let slug = baseSlug
   let counter = 2
-  while (db.prepare('SELECT 1 FROM products WHERE slug = ?').get(slug)) {
+  while (await db.one('SELECT 1 FROM products WHERE slug = ?', slug)) {
     slug = `${baseSlug}-${counter}`
     counter += 1
   }
 
-  const info = db
-    .prepare(
-      `INSERT INTO products (slug, name, price, promo_price, image, rating, reviews, distance, stock, bestseller, short, description, ingredients, variants)
-       VALUES (?, ?, ?, ?, ?, 0, 0, '2.0 km', ?, 0, ?, ?, '[]', ?)`,
-    )
-    .run(slug, name, Math.round(price), Math.round(promoPrice), image, stock, short, description, JSON.stringify(variants))
+  const inserted = await db.one(
+    `INSERT INTO products (slug, name, price, promo_price, image, rating, reviews, distance, stock, bestseller, short, description, ingredients, variants)
+     VALUES (?, ?, ?, ?, ?, 0, 0, '2.0 km', ?, FALSE, ?, ?, '[]', ?) RETURNING id`,
+    slug,
+    name,
+    Math.round(price),
+    Math.round(promoPrice),
+    image,
+    stock,
+    short,
+    description,
+    JSON.stringify(variants),
+  )
 
-  res.status(201).json({ product: findProduct(info.lastInsertRowid) })
+  res.status(201).json({ product: await findProduct(inserted.id) })
 })
 
-app.patch('/api/seller/products/:id', auth, sellerOnly, (req, res) => {
-  const product = findProduct(req.params.id)
+app.patch('/api/seller/products/:id', auth, sellerOnly, async (req, res) => {
+  const product = await findProduct(req.params.id)
   if (!product) return res.status(404).json({ message: 'Produk tidak ditemukan.' })
 
   const price = req.body.price === undefined ? product.price : Number(req.body.price)
@@ -506,10 +546,9 @@ app.patch('/api/seller/products/:id', auth, sellerOnly, (req, res) => {
     return res.status(400).json({ message: 'Tambahkan minimal 1 varian dengan nama 2–40 karakter.' })
   }
 
-  db.prepare(
+  await db.execute(
     `UPDATE products SET price = ?, promo_price = ?, stock = ?, image = ?, short = ?, description = ?, variants = ?, bestseller = ?
      WHERE id = ?`,
-  ).run(
     Math.round(price),
     Math.round(promoPrice),
     stock,
@@ -517,15 +556,15 @@ app.patch('/api/seller/products/:id', auth, sellerOnly, (req, res) => {
     short,
     description,
     JSON.stringify(variants),
-    req.body.bestseller === undefined ? (product.bestseller ? 1 : 0) : req.body.bestseller ? 1 : 0,
+    req.body.bestseller === undefined ? product.bestseller : Boolean(req.body.bestseller),
     product.id,
   )
 
-  res.json({ product: findProduct(product.id) })
+  res.json({ product: await findProduct(product.id) })
 })
 
-app.patch('/api/seller/orders/:id/status', auth, sellerOnly, (req, res) => {
-  const order = db.prepare('SELECT * FROM orders WHERE id = ?').get(Number(req.params.id))
+app.patch('/api/seller/orders/:id/status', auth, sellerOnly, async (req, res) => {
+  const order = await db.one('SELECT * FROM orders WHERE id = ?', Number(req.params.id))
   if (!order) return res.status(404).json({ message: 'Pesanan tidak ditemukan.' })
   if (order.status === 'Dibatalkan' || order.status === 'Selesai') {
     return res.status(400).json({ message: 'Status pesanan ini sudah final.' })
@@ -534,48 +573,55 @@ app.patch('/api/seller/orders/:id/status', auth, sellerOnly, (req, res) => {
     return res.status(400).json({ message: 'Penyelesaian pesanan dikonfirmasi oleh pembeli.' })
   }
   const next = nextStatusOf(order)
-  db.prepare('UPDATE orders SET status = ? WHERE id = ?').run(next, order.id)
-  res.json({ order: db.prepare('SELECT * FROM orders WHERE id = ?').get(order.id) })
+  const updated = await db.one('UPDATE orders SET status = ? WHERE id = ? RETURNING *', next, order.id)
+  res.json({ order: updated })
 })
 
 /* ---------------- Komplain ---------------- */
 
-app.get('/api/complaints', auth, (req, res) => {
-  const rows = db
-    .prepare('SELECT * FROM complaints WHERE user_id = ? ORDER BY datetime(created_at) DESC, id DESC')
-    .all(req.user.id)
+app.get('/api/complaints', auth, async (req, res) => {
+  const rows = await db.many(
+    'SELECT * FROM complaints WHERE user_id = ? ORDER BY created_at DESC, id DESC',
+    req.user.id,
+  )
   res.json({ complaints: rows })
 })
 
-app.post('/api/complaints', auth, (req, res) => {
-  const order = getOrderForUser(req.body.orderId, req.user.id)
+app.post('/api/complaints', auth, async (req, res) => {
+  const order = await getOrderForUser(req.body.orderId, req.user.id)
   if (!order) return res.status(404).json({ message: 'Pesanan tidak ditemukan.' })
   const category = String(req.body.category || '').trim()
   const description = String(req.body.description || '').trim()
   if (!category) return res.status(400).json({ message: 'Kategori kendala wajib dipilih.' })
   if (description.length < 10) return res.status(400).json({ message: 'Deskripsi kendala minimal 10 karakter.' })
-  const info = db
-    .prepare('INSERT INTO complaints (order_id, user_id, category, description) VALUES (?, ?, ?, ?)')
-    .run(order.id, req.user.id, category, description)
-  const complaint = db.prepare('SELECT * FROM complaints WHERE id = ?').get(info.lastInsertRowid)
+  const complaint = await db.one(
+    'INSERT INTO complaints (order_id, user_id, category, description) VALUES (?, ?, ?, ?) RETURNING *',
+    order.id,
+    req.user.id,
+    category,
+    description,
+  )
   res.status(201).json({ complaint })
 })
 
 /* ---------------- Chat ---------------- */
 
 const chatMessages = (orderId) =>
-  db.prepare('SELECT * FROM chats WHERE order_id = ? ORDER BY datetime(created_at) ASC, id ASC').all(orderId)
+  db.many('SELECT * FROM chats WHERE order_id = ? ORDER BY created_at ASC, id ASC', orderId)
 
 const insertChat = (order, sender, message) =>
-  db
-    .prepare('INSERT INTO chats (order_id, user_id, sender, message) VALUES (?, ?, ?, ?)')
-    .run(order.id, order.user_id, sender, message)
+  db.execute(
+    'INSERT INTO chats (order_id, user_id, sender, message) VALUES (?, ?, ?, ?)',
+    order.id,
+    order.user_id,
+    sender,
+    message,
+  )
 
 /** Pesanan boleh diakses pemiliknya atau penjual. */
-function chatOrderFor(req, res) {
-  const order = db
-    .prepare('SELECT * FROM orders WHERE id = ?')
-    .get(Number(req.params.orderId ?? req.body.orderId))
+async function chatOrderFor(req, res) {
+  const orderId = Number(req.params.orderId ?? req.body.orderId)
+  const order = await db.one('SELECT * FROM orders WHERE id = ?', orderId)
   if (!order || (req.user.role !== 'seller' && order.user_id !== req.user.id)) {
     res.status(404).json({ message: 'Pesanan tidak ditemukan.' })
     return null
@@ -596,10 +642,10 @@ function readMessage(req, res) {
   return message
 }
 
-app.get('/api/chats/:orderId', auth, (req, res) => {
-  const order = chatOrderFor(req, res)
+app.get('/api/chats/:orderId', auth, async (req, res) => {
+  const order = await chatOrderFor(req, res)
   if (!order) return
-  res.json({ messages: chatMessages(order.id) })
+  res.json({ messages: await chatMessages(order.id) })
 })
 
 function autoReply(text, order, userName) {
@@ -629,18 +675,18 @@ function autoReply(text, order, userName) {
   return `Terima kasih infonya, Kak ${firstName}. Pesanan ${order.product_name} (${order.variant}) sudah kami catat, nanti kami kabari lagi ya. 🍰`
 }
 
-app.post('/api/chats', auth, (req, res) => {
-  const order = chatOrderFor(req, res)
+app.post('/api/chats', auth, async (req, res) => {
+  const order = await chatOrderFor(req, res)
   if (!order) return
   const message = readMessage(req, res)
   if (!message) return
 
   const sender = req.user.role === 'seller' ? 'seller' : 'user'
-  insertChat(order, sender, message)
+  await insertChat(order, sender, message)
   // Balasan otomatis hanya untuk pesan pembeli, bukan balasan penjual.
-  if (sender === 'user') insertChat(order, 'seller', autoReply(message, order, req.user.name))
+  if (sender === 'user') await insertChat(order, 'seller', autoReply(message, order, req.user.name))
 
-  res.status(201).json({ messages: chatMessages(order.id) })
+  res.status(201).json({ messages: await chatMessages(order.id) })
 })
 
 /* ---------------- Static & error ---------------- */
@@ -661,6 +707,10 @@ app.use((err, _req, res, _next) => {
   res.status(500).json({ message: 'Terjadi kesalahan pada server.' })
 })
 
-app.listen(PORT, '127.0.0.1', () => {
-  console.log(`[api] Cheesecake Kita berjalan di http://127.0.0.1:${PORT}`)
-})
+if (process.env.VERCEL !== '1') {
+  app.listen(PORT, '127.0.0.1', () => {
+    console.log(`[api] Cheesecake Kita berjalan di http://127.0.0.1:${PORT}`)
+  })
+}
+
+export default app

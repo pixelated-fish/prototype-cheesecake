@@ -1,23 +1,33 @@
 # Cheesecake Kita UMKM — Aplikasi Pre-Order Cheesecake
 
 Aplikasi web fullstack untuk pre-order cheesecake UMKM. Frontend React (Vite + Tailwind CSS + Lucide), backend
-Node.js + Express, database SQLite (`better-sqlite3`), autentikasi JWT + bcrypt.
+Node.js + Express, database Neon PostgreSQL, autentikasi JWT + bcrypt.
 
 ## Cara menjalankan
 
 ```bash
 npm install
-npm run dev
 ```
+
+Atur `DATABASE_URL` ke connection string Neon sebelum menjalankan aplikasi. Buat juga `JWT_SECRET` acak untuk token login (di development boleh tidak diatur).
+Untuk development lokal, salin `.env.example` menjadi `.env` lalu isi nilai koneksi database Neon.
 
 `npm run dev` menjalankan dua proses sekaligus:
 
 - Backend Express di **http://127.0.0.1:4000** (API di `/api`)
 - Frontend Vite di **http://127.0.0.1:5173** (proxy `/api` ke backend)
 
-Buka http://127.0.0.1:5173 di browser. Tabel database dan seed data dibuat otomatis saat backend pertama kali jalan.
+Buka http://127.0.0.1:5173 di browser. Tabel dan produk dibuat otomatis saat backend pertama kali terhubung ke Neon; akun demo hanya dibuat di development.
 
-### Akun demo
+### Deploy ke Vercel + Neon
+
+1. Buat project PostgreSQL di Neon dan salin connection string pooled dari dashboard Neon.
+2. Di **Vercel → Project → Settings → Environment Variables**, tambahkan `DATABASE_URL` (connection string Neon) dan `JWT_SECRET` (secret acak yang panjang) untuk environment Production, Preview, dan Development yang dibutuhkan.
+3. Redeploy aplikasi. Endpoint `/api/*` dijalankan sebagai Vercel Function dan skema database dibuat otomatis saat request API pertama.
+
+Jangan gunakan awalan `VITE_` untuk kedua variable ini karena nilainya hanya boleh tersedia di backend. Database SQLite lokal lama tidak diimpor otomatis; data baru akan disimpan di Neon.
+
+### Akun demo (development lokal saja)
 
 | Email                    | Password      | Peran   |
 | ------------------------ | ------------- | ------- |
@@ -25,6 +35,12 @@ Buka http://127.0.0.1:5173 di browser. Tabel database dan seed data dibuat otoma
 | `seller@cheesecake.id`   | `password123` | Penjual |
 
 Akun pembeli melihat menu & riwayat pembelian. Akun penjual langsung diarahkan ke **Dashboard Penjualan** untuk memantau semua pesanan masuk dan memajukan statusnya. Bisa juga daftar akun pembeli baru lewat halaman **Daftar**.
+
+Untuk production, akun demo tidak dibuat. Daftarkan akun pemilik melalui aplikasi, lalu promosikan email tersebut menjadi penjual melalui Neon SQL Editor:
+
+```sql
+UPDATE users SET role = 'seller' WHERE email = 'email-pemilik@example.com';
+```
 
 ## Perintah lain
 
@@ -39,10 +55,11 @@ npm start            # serve backend + hasil build (setelah npm run build)
 
 ```
 server/
-  db.js        # koneksi SQLite, skema tabel, seed produk & akun demo
+  db.js        # koneksi Neon PostgreSQL, skema tabel, seed produk & akun demo
   products.js  # katalog produk awal, ongkir, metode pembayaran
   index.js     # REST API: auth, produk, pesanan, status, komplain, chat
-  data/        # file cheesecake.db (dibuat otomatis, tidak di-commit)
+api/
+  [...path].js # adapter endpoint Express untuk Vercel Functions
 src/
   App.tsx          # navigasi & state utama
   api.ts           # klien fetch + token JWT
@@ -86,4 +103,4 @@ public/images/     # foto produk cheesecake
 - Setiap pesanan mendapat **kode serah-terima** 6 karakter yang tampil di halaman pembeli dan dashboard penjual sebagai verifikasi saat pickup/kirim.
 - Status komplain: **Baru → Diproses → Selesai**, dengan tanggapan penjual yang tampil di halaman Pesanan pembeli.
 - Penjual bisa menambah cheesecake baru, menambah stok, serta menambah/menghapus varian dari Dashboard Penjualan (bagian **Katalog & stok**).
-- File database ada di `server/data/cheesecake.db`. Hapus file tersebut untuk memulai data dari nol.
+- Database production berada di Neon; reset atau hapus data melalui dashboard/SQL Neon.
