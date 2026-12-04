@@ -13,6 +13,11 @@ import type {
 
 const TOKEN_KEY = 'cheesecake_token'
 
+// Backend bisa dipisah dari frontend (mis. deploy Vercel + API di host lain).
+// Kosongkan VITE_API_URL saat development agar proxy Vite ke localhost:4000 dipakai.
+const API_BASE = (import.meta.env.VITE_API_URL ?? '').replace(/\/$/, '')
+const apiPath = (path: string) => `${API_BASE}${path}`
+
 export const getToken = () => localStorage.getItem(TOKEN_KEY)
 export const setToken = (token: string) => localStorage.setItem(TOKEN_KEY, token)
 export const clearToken = () => localStorage.removeItem(TOKEN_KEY)
@@ -24,7 +29,7 @@ async function request<T>(path: string, options: RequestInit = {}): Promise<T> {
 
   let response: Response
   try {
-    response = await fetch(path, { ...options, headers })
+    response = await fetch(apiPath(path), { ...options, headers })
   } catch {
     throw new Error('Tidak dapat terhubung ke server. Pastikan backend berjalan (npm run dev).')
   }
@@ -42,6 +47,9 @@ async function request<T>(path: string, options: RequestInit = {}): Promise<T> {
   if (!response.ok) {
     if (response.status === 401 && token) clearToken()
     throw new Error(data.message || 'Terjadi kesalahan. Coba lagi.')
+  }
+  if (text.trimStart().startsWith('<')) {
+    throw new Error('API backend belum terhubung. Atur VITE_API_URL ke alamat server API saat build.')
   }
   return data as T
 }
