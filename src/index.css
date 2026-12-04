@@ -1,0 +1,61 @@
+@tailwind base;
+@tailwind components;
+@tailwind utilities;
+
+@layer base {
+  html {
+    scroll-behavior: smooth;
+  }
+  body {
+    @apply bg-cream font-sans text-brown antialiased;
+  }
+  ::selection {
+    @apply bg-amber/30;
+  }
+  input,
+  textarea,
+  select,
+  button {
+    font-family: inherit;
+  }
+}
+
+@layer components {
+  .container-page {
+    @apply mx-auto w-full max-w-6xl px-4 sm:px-6;
+  }
+  .card {
+    @apply rounded-3xl border border-crust/60 bg-white shadow-card;
+  }
+  .btn-primary {
+    @apply inline-flex min-h-[44px] items-center justify-center gap-2 rounded-full bg-amber px-5 text-sm font-bold text-brown transition hover:bg-amber-dark hover:text-white focus:outline-none focus-visible:ring-4 focus-visible:ring-amber/40 active:scale-[0.99] disabled:cursor-not-allowed disabled:opacity-50;
+  }
+  .btn-dark {
+    @apply inline-flex min-h-[44px] items-center justify-center gap-2 rounded-full bg-brown px-5 text-sm font-bold text-cream transition hover:bg-[#2c1d12] focus:outline-none focus-visible:ring-4 focus-visible:ring-brown/30 active:scale-[0.99] disabled:cursor-not-allowed disabled:opacity-50;
+  }
+  .btn-ghost {
+    @apply inline-flex min-h-[44px] items-center justify-center gap-2 rounded-full border border-crust bg-white px-4 text-sm font-semibold text-brown transition hover:border-amber hover:bg-sand focus:outline-none focus-visible:ring-4 focus-visible:ring-amber/30 disabled:cursor-not-allowed disabled:opacity-50;
+  }
+  .chip {
+    @apply inline-flex min-h-[40px] items-center gap-1.5 rounded-full border border-crust bg-white px-3.5 text-sm font-semibold text-cocoa transition hover:border-amber hover:text-brown;
+  }
+  .chip-active {
+    @apply border-amber bg-amber-soft text-brown shadow-sm;
+  }
+  .label {
+    @apply mb-1.5 block text-xs font-bold uppercase tracking-wide text-cocoa;
+  }
+  .input {
+    @apply min-h-[46px] w-full rounded-2xl border border-crust bg-white px-4 text-sm text-brown placeholder:text-cocoa/50 focus:border-amber focus:outline-none focus:ring-4 focus:ring-amber/20;
+  }
+  .pill {
+    @apply inline-flex items-center gap-1.5 rounded-full px-3 py-1 text-xs font-bold;
+  }
+  .no-scrollbar::-webkit-scrollbar {
+    display: none;
+  }
+  .no-scrollbar {
+    -ms-overflow-style: none;
+    scrollbar-width: none;
+  }
+}
