@@ -14,7 +14,7 @@ import {
   Wallet,
 } from 'lucide-react'
 import { DELIVERY_FEE, PAYMENT_METHODS, formatScheduleDate, rupiah } from '../lib'
-import type { Draft } from '../types'
+import type { Draft, DraftItem } from '../types'
 import { DeliveryPicker, Field, QtyStepper, SchedulePicker, Spinner, VariantPicker } from './ui'
 
 const PAYMENT_ICONS: Record<string, typeof Landmark> = {
@@ -30,6 +30,11 @@ const PAYMENT_NOTES: Record<string, string> = {
   GoPay: 'Bayar dengan saldo GoPay',
   OVO: 'Bayar dengan saldo OVO',
 }
+
+const variantOf = (item: DraftItem) =>
+  item.product.variants.find((variant) => variant.name === item.variant) ?? item.product.variants[0]
+
+const unitOf = (item: DraftItem) => item.product.promo_price + (variantOf(item)?.extra ?? 0)
 
 export default function Checkout({
   draft,
@@ -47,11 +52,18 @@ export default function Checkout({
   const [error, setError] = useState('')
   const [errors, setErrors] = useState<Record<string, string>>({})
 
-  const variant = draft.product.variants.find((item) => item.name === draft.variant) ?? draft.product.variants[0]
-  const unit = draft.product.promo_price + (variant?.extra ?? 0)
-  const subtotal = unit * draft.quantity
+  const items = draft.items
+  const single = items.length === 1
+  const totalBoxes = items.reduce((sum, item) => sum + item.quantity, 0)
+  const subtotal = items.reduce((sum, item) => sum + unitOf(item) * item.quantity, 0)
   const shipping = draft.delivery === 'delivery' ? DELIVERY_FEE : 0
   const total = subtotal + shipping
+
+  const updateFirstItem = (partial: { variant?: string; quantity?: number }) => {
+    const first = items[0]
+    if (!first) return
+    onChange({ items: [{ ...first, ...partial }, ...items.slice(1)] })
+  }
 
   const submit = async () => {
     const next: Record<string, string> = {}
@@ -90,7 +102,7 @@ export default function Checkout({
         <span className="flex h-9 w-9 items-center justify-center rounded-full border border-crust bg-white">
           <ArrowLeft size={16} />
         </span>
-        Kembali ke detail produk
+        {single ? 'Kembali ke detail produk' : 'Kembali ke keranjang'}
       </button>
 
       <div className="mt-3 flex flex-wrap items-center justify-between gap-2">
@@ -106,22 +118,34 @@ export default function Checkout({
       </div>
 
       <div className="mt-4 grid items-start gap-5 lg:grid-cols-[1.02fr_0.98fr] lg:gap-6">
-        {/* Ringkasan produk */}
+        {/* Ringkasan cheesecake */}
         <div className="card overflow-hidden">
-          <div className="flex gap-3 border-b border-crust/60 p-4">
-            <img
-              src={draft.product.image}
-              alt={draft.product.name}
-              className="h-20 w-20 shrink-0 rounded-2xl object-cover sm:h-24 sm:w-24"
-            />
-            <div className="min-w-0 flex-1">
-              <h2 className="font-display text-base font-bold leading-snug text-brown">{draft.product.name}</h2>
-              <p className="mt-1 text-xs font-semibold text-cocoa">
-                {draft.variant} • {draft.quantity} box
-              </p>
-              <p className="mt-1 text-xs text-cocoa">{rupiah(unit)} / box</p>
-              <p className="mt-2 font-display text-lg font-bold text-brown">{rupiah(subtotal)}</p>
+          <div className="border-b border-crust/60 p-4">
+            <div className="flex items-center justify-between gap-2">
+              <h2 className="font-display text-base font-bold text-brown">
+                {single ? items[0]?.product.name : `${items.length} cheesecake dipilih`}
+              </h2>
+              <span className="pill bg-sand text-brown">{totalBoxes} box</span>
             </div>
+            <ul className="mt-3 space-y-3">
+              {items.map((item) => (
+                <li key={`${item.product.id}-${item.variant}`} className="flex gap-3">
+                  <img
+                    src={item.product.image}
+                    alt={item.product.name}
+                    className="h-16 w-16 shrink-0 rounded-2xl object-cover"
+                  />
+                  <div className="min-w-0 flex-1">
+                    <p className="truncate text-sm font-bold text-brown">{item.product.name}</p>
+                    <p className="text-xs text-cocoa">
+                      {item.variant} • {item.quantity} box
+                    </p>
+                    <p className="text-[11px] text-cocoa">{rupiah(unitOf(item))} / box</p>
+                  </div>
+                  <p className="shrink-0 text-sm font-bold text-brown">{rupiah(unitOf(item) * item.quantity)}</p>
+                </li>
+              ))}
+            </ul>
           </div>
 
           <div className="space-y-3 p-4">
@@ -129,51 +153,58 @@ export default function Checkout({
               <div>
                 <p className="label mb-1">Jadwal {draft.delivery === 'delivery' ? 'dikirim' : 'diambil'}</p>
                 <p className="text-sm font-bold text-brown">{formatScheduleDate(draft.scheduleDate)}</p>
-                <p className="text-xs text-cocoa">Pukul {draft.scheduleTime} WIB</p>
+                <p className="text-xs text-cocoa">Pukul {draft.scheduleTime || '-'} WIB</p>
               </div>
-              <button
-                type="button"
-                onClick={() => setEditing((value) => !value)}
-                className="btn-ghost min-h-[40px] px-3 text-xs"
-                aria-expanded={editing}
-              >
-                <Pencil size={14} /> Ubah Pesanan
-                <ChevronDown size={14} className={`transition ${editing ? 'rotate-180' : ''}`} />
-              </button>
+              {single ? (
+                <button
+                  type="button"
+                  onClick={() => setEditing((value) => !value)}
+                  className="btn-ghost min-h-[40px] px-3 text-xs"
+                  aria-expanded={editing}
+                >
+                  <Pencil size={14} /> Ubah Pesanan
+                  <ChevronDown size={14} className={`transition ${editing ? 'rotate-180' : ''}`} />
+                </button>
+              ) : (
+                <button type="button" onClick={onBack} className="btn-ghost min-h-[40px] px-3 text-xs">
+                  <Pencil size={14} /> Ubah di keranjang
+                </button>
+              )}
             </div>
 
-            {editing && (
+            <div className="rounded-2xl border border-crust/60 bg-white p-3">
+              <p className="label">Pilih tanggal & jam</p>
+              <SchedulePicker
+                date={draft.scheduleDate}
+                time={draft.scheduleTime}
+                onDate={(scheduleDate) => onChange({ scheduleDate })}
+                onTime={(scheduleTime) => onChange({ scheduleTime })}
+              />
+            </div>
+
+            {editing && single && items[0] && (
               <div className="animate-fade-up space-y-4 rounded-2xl border border-dashed border-amber/60 bg-amber-soft/40 p-3.5">
                 <div>
                   <p className="label">Varian rasa</p>
                   <VariantPicker
-                    variants={draft.product.variants}
-                    value={draft.variant}
-                    onChange={(name) => onChange({ variant: name })}
+                    variants={items[0].product.variants}
+                    value={items[0].variant}
+                    onChange={(variant) => updateFirstItem({ variant })}
                   />
                 </div>
                 <div className="flex items-center justify-between gap-3">
                   <div>
                     <p className="label mb-1">Jumlah</p>
                     <QtyStepper
-                      value={draft.quantity}
-                      max={draft.product.stock}
-                      onChange={(quantity) => onChange({ quantity })}
+                      value={items[0].quantity}
+                      max={items[0].product.stock}
+                      onChange={(quantity) => updateFirstItem({ quantity })}
                       size="small"
                     />
                   </div>
                   <p className="text-xs font-semibold text-cocoa">
-                    Sisa stok <span className="font-bold text-brown">{draft.product.stock}</span>
+                    Sisa stok <span className="font-bold text-brown">{items[0].product.stock}</span>
                   </p>
-                </div>
-                <div>
-                  <p className="label">Tanggal & jam</p>
-                  <SchedulePicker
-                    date={draft.scheduleDate}
-                    time={draft.scheduleTime}
-                    onDate={(scheduleDate) => onChange({ scheduleDate })}
-                    onTime={(scheduleTime) => onChange({ scheduleTime })}
-                  />
                 </div>
                 <button
                   type="button"
@@ -182,6 +213,17 @@ export default function Checkout({
                 >
                   <Check size={14} /> Simpan perubahan
                 </button>
+              </div>
+            )}
+
+            {!editing && (
+              <div className="rounded-2xl bg-sand/60 p-3">
+                <p className="flex items-center gap-1.5 text-[10px] font-bold uppercase tracking-wide text-cocoa">
+                  <CalendarClock size={12} /> Jadwal pickup / kirim
+                </p>
+                <p className="mt-1 text-xs leading-relaxed text-cocoa">
+                  Jadwal dan metode penerimaan masih bisa diubah sebelum pesanan dikonfirmasi.
+                </p>
               </div>
             )}
 
@@ -257,9 +299,7 @@ export default function Checkout({
                     type="button"
                     onClick={() => onChange({ paymentMethod: method })}
                     className={`flex items-start gap-2.5 rounded-2xl border p-3 text-left transition ${
-                      active
-                        ? 'border-amber bg-amber-soft shadow-sm'
-                        : 'border-crust bg-white hover:border-amber/70'
+                      active ? 'border-amber bg-amber-soft shadow-sm' : 'border-crust bg-white hover:border-amber/70'
                     }`}
                   >
                     <span
@@ -285,12 +325,17 @@ export default function Checkout({
           <div className="card p-4 sm:p-5">
             <h2 className="font-display text-base font-bold text-brown">Rincian biaya</h2>
             <dl className="mt-3 space-y-2 text-sm">
-              <div className="flex justify-between gap-2 text-cocoa">
-                <dt>
-                  {rupiah(unit)} × {draft.quantity} box
-                </dt>
-                <dd className="font-semibold text-brown">{rupiah(subtotal)}</dd>
-              </div>
+              {items.map((item) => (
+                <div key={`${item.product.id}-${item.variant}`} className="flex justify-between gap-2 text-cocoa">
+                  <dt className="min-w-0">
+                    <span className="line-clamp-1">
+                      {rupiah(unitOf(item))} × {item.quantity} {item.product.name}
+                    </span>
+                    <span className="block text-[11px] text-cocoa/80">{item.variant}</span>
+                  </dt>
+                  <dd className="shrink-0 font-semibold text-brown">{rupiah(unitOf(item) * item.quantity)}</dd>
+                </div>
+              ))}
               <div className="flex justify-between gap-2 text-cocoa">
                 <dt>{draft.delivery === 'delivery' ? 'Ongkir kurir' : 'Ambil di tempat'}</dt>
                 <dd className="font-semibold text-brown">{shipping === 0 ? 'Gratis' : rupiah(shipping)}</dd>

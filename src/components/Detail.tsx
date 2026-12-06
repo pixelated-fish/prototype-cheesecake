@@ -8,10 +8,11 @@ import {
   Package,
   ShieldCheck,
   ShoppingBag,
+  ShoppingCart,
   Sparkles,
 } from 'lucide-react'
 import { formatScheduleDate, PO_BATCH, rupiah } from '../lib'
-import type { Draft, Product, User } from '../types'
+import type { CartItem, Draft, Product, User } from '../types'
 import { QtyStepper, SchedulePicker, Stars, VariantPicker } from './ui'
 
 export default function Detail({
@@ -19,11 +20,13 @@ export default function Detail({
   user,
   onBack,
   onOrder,
+  onAddToCart,
 }: {
   product: Product
   user: User | null
   onBack: () => void
   onOrder: (draft: Draft) => void
+  onAddToCart: (item: CartItem) => void
 }) {
   const [variant, setVariant] = useState(product.variants[0]?.name ?? '')
   const [quantity, setQuantity] = useState(1)
@@ -38,9 +41,7 @@ export default function Detail({
 
   const handleOrder = () => {
     onOrder({
-      product,
-      variant,
-      quantity,
+      items: [{ product, variant, quantity }],
       delivery: 'pickup',
       scheduleDate,
       scheduleTime,
@@ -48,6 +49,18 @@ export default function Detail({
       recipientName: user?.name ?? '',
       recipientPhone: user?.phone ?? '',
       paymentMethod: 'QRIS',
+    })
+  }
+
+  const handleAddToCart = () => {
+    onAddToCart({
+      productId: product.id,
+      name: product.name,
+      image: product.image,
+      variant,
+      quantity,
+      unitPrice: unit,
+      stock: product.stock,
     })
   }
 
@@ -199,8 +212,11 @@ export default function Detail({
             <button type="button" onClick={handleOrder} disabled={soldOut} className="btn-primary mt-4 w-full">
               <ShoppingBag size={17} /> {soldOut ? 'Stok habis' : 'Pesan Sekarang'}
             </button>
+            <button type="button" onClick={handleAddToCart} disabled={soldOut} className="btn-ghost mt-2 w-full">
+              <ShoppingCart size={17} /> Masukkan ke Keranjang
+            </button>
             <p className="mt-2 text-center text-[11px] font-semibold text-cocoa">
-              Belum perlu bayar sekarang — konfirmasi dulu, penjual akan menghubungi.
+              Mau beberapa rasa sekaligus? Masukkan ke keranjang, lalu checkout sekali. Belum perlu bayar sekarang.
             </p>
           </div>
         </div>

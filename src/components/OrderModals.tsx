@@ -31,12 +31,16 @@ export function EditOrderModal({
   useEffect(() => {
     if (!open || !order || !product) return
     setDraft({
-      product,
-      variant: product.variants.some((item) => item.name === order.variant)
-        ? order.variant
-        : product.variants[0].name,
-      // Stok produk sudah dikurangi pesanan ini, jadi jumlah lama tetap bisa dipilih.
-      quantity: Math.min(order.quantity, product.stock + order.quantity),
+      items: [
+        {
+          product,
+          variant: product.variants.some((item) => item.name === order.variant)
+            ? order.variant
+            : product.variants[0].name,
+          // Stok produk sudah dikurangi pesanan ini, jadi jumlah lama tetap bisa dipilih.
+          quantity: Math.min(order.quantity, product.stock + order.quantity),
+        },
+      ],
       delivery: order.delivery_method,
       scheduleDate: order.schedule_date,
       scheduleTime: order.schedule_time || '',
@@ -61,9 +65,10 @@ export function EditOrderModal({
   }
 
   const available = product.stock + order.quantity
-  const variant = draft.product.variants.find((item) => item.name === draft.variant)
-  const unit = draft.product.promo_price + (variant?.extra ?? 0)
-  const total = unit * draft.quantity + (draft.delivery === 'delivery' ? DELIVERY_FEE : 0)
+  const line = draft.items[0]
+  const variant = line?.product.variants.find((item) => item.name === line.variant)
+  const unit = (line?.product.promo_price ?? 0) + (variant?.extra ?? 0)
+  const total = unit * (line?.quantity ?? 0) + (draft.delivery === 'delivery' ? DELIVERY_FEE : 0)
 
   const save = async () => {
     const problems: Record<string, string> = {}
@@ -99,13 +104,23 @@ export function EditOrderModal({
       <div className="space-y-4">
         <div>
           <p className="label">Varian rasa</p>
-          <VariantPicker variants={draft.product.variants} value={draft.variant} onChange={(variant) => update({ variant })} />
+          <VariantPicker
+            variants={product.variants}
+            value={line?.variant ?? ''}
+            onChange={(nextVariant) =>
+              update({ items: [{ ...line, variant: nextVariant }, ...draft.items.slice(1)] })
+            }
+          />
         </div>
 
         <div className="flex items-center justify-between gap-3">
           <div>
             <p className="label mb-1">Jumlah pesanan</p>
-            <QtyStepper value={draft.quantity} max={available} onChange={(quantity) => update({ quantity })} />
+            <QtyStepper
+              value={line?.quantity ?? 1}
+              max={available}
+              onChange={(quantity) => update({ items: [{ ...line, quantity }, ...draft.items.slice(1)] })}
+            />
           </div>
           <p className="text-xs font-semibold text-cocoa">
             Sisa stok <span className="font-bold text-brown">{available}</span>

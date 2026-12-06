@@ -2,6 +2,7 @@ import { useCallback, useEffect, useState } from 'react'
 import { CakeSlice, CheckCircle2, XCircle } from 'lucide-react'
 import { api, clearToken, getToken } from './api'
 import AuthModal from './components/AuthModal'
+import Cart from './components/Cart'
 import Checkout from './components/Checkout'
 import Detail from './components/Detail'
 import Home from './components/Home'
@@ -9,9 +10,11 @@ import Nav from './components/Nav'
 import Orders from './components/Orders'
 import SellerDashboard from './components/SellerDashboard'
 import { Spinner } from './components/ui'
-import type { Draft, Order, Product, User } from './types'
+import type { CartItem, Draft, Order, Product, User } from './types'
 
-type View = { name: 'home' } | { name: 'detail' } | { name: 'checkout' } | { name: 'orders' }
+const CART_KEY = 'cheesecake_cart'
+
+type View = { name: 'home' } | { name: 'detail' } | { name: 'checkout' } | { name: 'cart' } | { name: 'orders' }
 
 type PendingAction = { type: 'orders' } | { type: 'checkout'; draft: Draft }
 
@@ -24,6 +27,20 @@ export default function App() {
   const [view, setView] = useState<View>({ name: 'home' })
   const [selected, setSelected] = useState<Product | null>(null)
   const [draft, setDraft] = useState<Draft | null>(null)
+
+  const [cart, setCart] = useState<CartItem[]>(() => {
+    try {
+      const raw = localStorage.getItem(CART_KEY)
+      return raw ? (JSON.parse(raw) as CartItem[]) : []
+    } catch {
+      return []
+    }
+  })
+  const [cartCheckout, setCartCheckout] = useState(false)
+
+  useEffect(() => {
+    localStorage.setItem(CART_KEY, JSON.stringify(cart))
+  }, [cart])
 
   const [authOpen, setAuthOpen] = useState(false)
   const [authMode, setAuthMode] = useState<'login' | 'register'>('login')
@@ -135,9 +152,80 @@ export default function App() {
   }
 
   const handleOrder = (nextDraft: Draft) => {
+    setCartCheckout(false)
     if (!user) {
       setPendingAction({ type: 'checkout', draft: nextDraft })
       openAuth('login', 'Masuk dulu untuk melanjutkan pesananmu.')
+      return
+    }
+    setDraft(nextDraft)
+    setView({ name: 'checkout' })
+    scrollTop()
+  }
+
+  const addToCart = (item: CartItem) => {
+    setCart((prev) => {
+      const found = prev.find((entry) => entry.productId === item.productId && entry.variant === item.variant)
+      if (!found) return [...prev, item]
+      return prev.map((entry) =>
+        entry === found ? { ...entry, quantity: Math.min(entry.quantity + item.quantity, entry.stock) } : entry,
+      )
+    })
+    notify(`${item.name} (${item.variant}) masuk keranjang.`)
+  }
+
+  const changeCartQuantity = (productId: number, variant: string, quantity: number) => {
+    setCart((prev) =>
+      prev.map((entry) =>
+        entry.productId === productId && entry.variant === variant
+          ? { ...entry, quantity: Math.max(1, Math.min(quantity, Math.max(1, entry.stock))) }
+          : entry,
+      ),
+    )
+  }
+
+  const removeCartItem = (productId: number, variant: string) => {
+    setCart((prev) => prev.filter((entry) => !(entry.productId === productId && entry.variant === variant)))
+  }
+
+  const clearCart = () => {
+    setCart([])
+    notify('Keranjang dikosongkan.')
+  }
+
+  const goCart = () => {
+    setView({ name: 'cart' })
+    scrollTop()
+  }
+
+  const startCartCheckout = () => {
+    const items = cart.flatMap((entry) => {
+      const product = products.find((item) => item.id === entry.productId)
+      if (!product || product.stock <= 0) return []
+      const variant = product.variants.some((item) => item.name === entry.variant)
+        ? entry.variant
+        : product.variants[0]?.name
+      if (!variant) return []
+      return [{ product, variant, quantity: Math.min(entry.quantity, product.stock) }]
+    })
+    if (items.length === 0) {
+      notify('Keranjang kosong atau stok cheesecake sudah habis.', 'error')
+      return
+    }
+    const nextDraft: Draft = {
+      items,
+      delivery: 'pickup',
+      scheduleDate: '',
+      scheduleTime: '',
+      address: '',
+      recipientName: user?.name ?? '',
+      recipientPhone: user?.phone ?? '',
+      paymentMethod: 'QRIS',
+    }
+    setCartCheckout(true)
+    if (!user) {
+      setPendingAction({ type: 'checkout', draft: nextDraft })
+      openAuth('login', 'Masuk dulu untuk melanjutkan pesanan dari keranjangmu.')
       return
     }
     setDraft(nextDraft)
@@ -188,6 +276,7 @@ export default function App() {
     setAuthOpen(false)
     setView({ name: 'home' })
     setDraft(null)
+    setCartCheckout(false)
     scrollTop()
     notify('Kamu sudah keluar. Sampai jumpa lagi!')
   }
@@ -207,6 +296,8 @@ export default function App() {
         setOrdersLoading(false)
       }
       setDraft(null)
+      if (cartCheckout) setCart([])
+      setCartCheckout(false)
     } catch (error) {
       const message = error instanceof Error ? error.message : 'Gagal membuat pesanan.'
       if (message.toLowerCase().includes('masuk') || message.toLowerCase().includes('sesi')) {
@@ -218,15 +309,19 @@ export default function App() {
     }
   }
 
-  const active: 'home' | 'orders' = view.name === 'orders' ? 'orders' : 'home'
+  const active: 'home' | 'orders' | 'cart' =
+    view.name === 'orders' ? 'orders' : view.name === 'cart' ? 'cart' : 'home'
+  const cartCount = cart.reduce((sum, item) => sum + item.quantity, 0)
 
   return (
     <div className="flex min-h-screen flex-col">
       <Nav
         user={user}
         active={active}
+        cartCount={cartCount}
         onHome={goHome}
         onOrders={goOrders}
+        onCart={goCart}
         onLogin={(mode) => openAuth(mode)}
         onLogout={handleLogout}
       />
@@ -259,17 +354,28 @@ export default function App() {
             user={user}
             onBack={goHome}
             onOrder={handleOrder}
+            onAddToCart={addToCart}
           />
         ) : view.name === 'checkout' && draft ? (
           <Checkout
             draft={draft}
             onChange={(partial) => setDraft((prev) => (prev ? { ...prev, ...partial } : prev))}
             onBack={() => {
-              if (selected) setView({ name: 'detail' })
+              if (cartCheckout) setView({ name: 'cart' })
+              else if (selected) setView({ name: 'detail' })
               else goHome()
               scrollTop()
             }}
             onConfirm={confirmOrder}
+          />
+        ) : view.name === 'cart' ? (
+          <Cart
+            items={cart}
+            onQuantity={changeCartQuantity}
+            onRemove={removeCartItem}
+            onClear={clearCart}
+            onCheckout={startCartCheckout}
+            onGoHome={goHome}
           />
         ) : view.name === 'orders' ? (
           <Orders

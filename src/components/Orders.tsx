@@ -222,7 +222,9 @@ export default function Orders({
                         {order.product_name}
                       </h2>
                       <p className="text-xs text-cocoa">
-                        {order.variant} • {order.quantity} box
+                        {order.items && order.items.length > 1
+                          ? `${order.quantity} box • ${order.items.length} cheesecake`
+                          : `${order.variant} • ${order.quantity} box`}
                       </p>
                     </div>
                     <StatusPill status={order.status} method={order.delivery_method} />
@@ -238,6 +240,23 @@ export default function Orders({
               </div>
 
               <div className="space-y-3 p-4">
+                {order.items && order.items.length > 1 && (
+                  <ul className="space-y-1.5 rounded-2xl bg-sand/50 px-3 py-2">
+                    {order.items.map((item) => (
+                      <li
+                        key={`${item.name}-${item.variant}`}
+                        className="flex items-start justify-between gap-2 text-[11px]"
+                      >
+                        <span className="min-w-0 text-cocoa">
+                          <span className="font-bold text-brown">{item.quantity}×</span> {item.name}{' '}
+                          <span className="text-cocoa/80">• {item.variant}</span>
+                        </span>
+                        <span className="shrink-0 font-semibold text-brown">{rupiah(item.subtotal)}</span>
+                      </li>
+                    ))}
+                  </ul>
+                )}
+
                 <div className="grid gap-2 sm:grid-cols-2">
                   <div className="rounded-2xl bg-sand/60 px-3 py-2.5">
                     <p className="flex items-center gap-1.5 text-[10px] font-bold uppercase tracking-wide text-cocoa">
@@ -327,7 +346,7 @@ export default function Orders({
                 )}
 
                 <div className="flex flex-wrap items-center gap-2 border-t border-crust/50 pt-3">
-                  {canEdit(order.status) && (
+                  {canEdit(order.status) && (!order.items || order.items.length <= 1) && (
                     <button type="button" onClick={() => setEditOrder(order)} className="btn-ghost min-h-[40px] px-3 text-xs">
                       <Pencil size={14} /> Ubah Pesanan
                     </button>

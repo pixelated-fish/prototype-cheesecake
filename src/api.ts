@@ -74,9 +74,11 @@ export const api = {
     request<{ order: Order }>('/api/orders', {
       method: 'POST',
       body: JSON.stringify({
-        productId: draft.product.id,
-        variant: draft.variant,
-        quantity: draft.quantity,
+        items: draft.items.map((item) => ({
+          productId: item.product.id,
+          variant: item.variant,
+          quantity: item.quantity,
+        })),
         deliveryMethod: draft.delivery,
         scheduleDate: draft.scheduleDate,
         scheduleTime: draft.scheduleTime,
@@ -91,8 +93,8 @@ export const api = {
     request<{ order: Order }>(`/api/orders/${id}`, {
       method: 'PUT',
       body: JSON.stringify({
-        variant: draft.variant,
-        quantity: draft.quantity,
+        variant: draft.items[0]?.variant,
+        quantity: draft.items[0]?.quantity,
         deliveryMethod: draft.delivery,
         scheduleDate: draft.scheduleDate,
         scheduleTime: draft.scheduleTime,

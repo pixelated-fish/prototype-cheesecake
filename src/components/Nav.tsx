@@ -1,15 +1,26 @@
 import { useEffect, useRef, useState } from 'react'
-import { CakeSlice, House, LogIn, LogOut, ReceiptText, Store } from 'lucide-react'
+import { CakeSlice, House, LogIn, LogOut, ReceiptText, ShoppingCart, Store } from 'lucide-react'
 import type { User } from '../types'
 import { Avatar } from './ui'
 
 type Props = {
   user: User | null
-  active: 'home' | 'orders'
+  active: 'home' | 'orders' | 'cart'
+  cartCount: number
   onHome: () => void
   onOrders: () => void
+  onCart: () => void
   onLogin: (mode: 'login' | 'register') => void
   onLogout: () => void
+}
+
+function CartBadge({ count }: { count: number }) {
+  if (count <= 0) return null
+  return (
+    <span className="absolute -right-1 -top-1 flex h-5 min-w-[20px] items-center justify-center rounded-full bg-amber px-1 text-[10px] font-bold text-brown ring-2 ring-cream">
+      {count > 9 ? '9+' : count}
+    </span>
+  )
 }
 
 function ProfileMenu({ user, onLogout }: { user: User; onLogout: () => void }) {
@@ -79,7 +90,7 @@ function Logo({ compact = false }: { compact?: boolean }) {
   )
 }
 
-export default function Nav({ user, active, onHome, onOrders, onLogin, onLogout }: Props) {
+export default function Nav({ user, active, cartCount, onHome, onOrders, onCart, onLogin, onLogout }: Props) {
   const isSeller = user?.role === 'seller'
 
   return (
@@ -90,13 +101,26 @@ export default function Nav({ user, active, onHome, onOrders, onLogin, onLogout 
           <button type="button" onClick={onHome} aria-label="Beranda Cheesecake Kita">
             <Logo compact />
           </button>
-          {user ? (
-            <ProfileMenu user={user} onLogout={onLogout} />
-          ) : (
-            <button type="button" onClick={() => onLogin('login')} className="btn-primary px-4">
-              <LogIn size={15} /> Masuk
-            </button>
-          )}
+          <div className="flex items-center gap-2">
+            {!isSeller && (
+              <button
+                type="button"
+                onClick={onCart}
+                aria-label={`Keranjang${cartCount > 0 ? `, ${cartCount} box` : ''}`}
+                className="relative flex h-10 w-10 items-center justify-center rounded-full border border-crust bg-white text-brown transition hover:border-amber"
+              >
+                <ShoppingCart size={18} />
+                <CartBadge count={cartCount} />
+              </button>
+            )}
+            {user ? (
+              <ProfileMenu user={user} onLogout={onLogout} />
+            ) : (
+              <button type="button" onClick={() => onLogin('login')} className="btn-primary px-4">
+                <LogIn size={15} /> Masuk
+              </button>
+            )}
+          </div>
         </div>
       </header>
 
@@ -121,6 +145,18 @@ export default function Nav({ user, active, onHome, onOrders, onLogin, onLogout 
                 }`}
               >
                 <House size={16} /> Beranda
+              </button>
+              <button
+                type="button"
+                onClick={onCart}
+                className={`relative inline-flex min-h-[40px] items-center gap-2 rounded-full px-5 text-sm font-bold transition ${
+                  active === 'cart' ? 'bg-brown text-cream shadow-sm' : 'text-cocoa hover:text-brown'
+                }`}
+              >
+                <ShoppingCart size={16} /> Keranjang
+                {cartCount > 0 && (
+                  <span className="rounded-full bg-amber px-1.5 text-[10px] font-bold text-brown">{cartCount}</span>
+                )}
               </button>
               <button
                 type="button"
@@ -190,6 +226,23 @@ export default function Nav({ user, active, onHome, onOrders, onLogin, onLogout 
               <ReceiptText size={19} />
             </span>
             Pesanan
+          </button>
+          <button
+            type="button"
+            onClick={onCart}
+            className={`relative flex flex-1 flex-col items-center justify-center gap-1 text-[11px] font-bold transition ${
+              active === 'cart' ? 'text-amber-dark' : 'text-cocoa/70'
+            }`}
+          >
+            <span
+              className={`relative flex h-9 w-14 items-center justify-center rounded-full transition ${
+                active === 'cart' ? 'bg-amber-soft' : ''
+              }`}
+            >
+              <ShoppingCart size={19} />
+              <CartBadge count={cartCount} />
+            </span>
+            Keranjang
           </button>
         </div>
       </nav>

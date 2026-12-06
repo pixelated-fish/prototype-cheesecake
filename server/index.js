@@ -220,11 +220,15 @@ app.get('/api/orders', auth, async (req, res) => {
 })
 
 app.post('/api/orders', auth, async (req, res) => {
-  const product = await findProduct(req.body.productId)
-  if (!product) return res.status(404).json({ message: 'Produk tidak ditemukan.' })
+  // Keranjang mengirim beberapa item sekaligus; klien lama hanya mengirim satu.
+  const rawItems =
+    Array.isArray(req.body.items) && req.body.items.length > 0
+      ? req.body.items
+      : [{ productId: req.body.productId, variant: req.body.variant, quantity: req.body.quantity }]
+  if (rawItems.length > 10) {
+    return res.status(400).json({ message: 'Maksimal 10 jenis cheesecake per pesanan.' })
+  }
 
-  const variant = String(req.body.variant || '')
-  const quantity = Number(req.body.quantity)
   const deliveryMethod = req.body.deliveryMethod === 'delivery' ? 'delivery' : 'pickup'
   const scheduleDate = String(req.body.scheduleDate || '')
   const scheduleTime = String(req.body.scheduleTime || '')
@@ -233,16 +237,37 @@ app.post('/api/orders', auth, async (req, res) => {
   const recipientPhone = String(req.body.recipientPhone || '').trim()
   const paymentMethod = String(req.body.paymentMethod || '')
 
-  if (!product.variants.some((v) => v.name === variant)) {
-    return res.status(400).json({ message: 'Varian rasa wajib dipilih.' })
+  const lines = []
+  for (const raw of rawItems) {
+    const product = await findProduct(raw?.productId)
+    if (!product) return res.status(404).json({ message: 'Produk tidak ditemukan.' })
+    const variant = String(raw?.variant || '')
+    const quantity = Number(raw?.quantity)
+    if (!product.variants.some((v) => v.name === variant)) {
+      return res.status(400).json({ message: `Varian rasa ${product.name} wajib dipilih.` })
+    }
+    if (!Number.isInteger(quantity) || quantity < 1) {
+      return res.status(400).json({ message: 'Jumlah pesanan minimal 1.' })
+    }
+    // Gabungkan baris dengan produk & varian yang sama.
+    const existing = lines.find((line) => line.product.id === product.id && line.variant === variant)
+    if (existing) existing.quantity += quantity
+    else lines.push({ product, variant, quantity })
   }
-  if (!Number.isInteger(quantity) || quantity < 1) {
-    return res.status(400).json({ message: 'Jumlah pesanan minimal 1.' })
+
+  const quantityByProduct = new Map()
+  for (const line of lines) {
+    quantityByProduct.set(line.product.id, (quantityByProduct.get(line.product.id) ?? 0) + line.quantity)
   }
-  if (quantity > product.stock) {
-    return res.status(400).json({ message: `Stok tersisa ${product.stock}. Kurangi jumlah pesanan.` })
+  for (const [productId, boxes] of quantityByProduct) {
+    const line = lines.find((item) => item.product.id === productId)
+    if (boxes > line.product.stock) {
+      return res.status(400).json({ message: `Stok ${line.product.name} tersisa ${line.product.stock} box.` })
+    }
   }
-  const scheduleProblem = await scheduleProblemFor(scheduleDate, scheduleTime, quantity)
+
+  const totalBoxes = lines.reduce((sum, line) => sum + line.quantity, 0)
+  const scheduleProblem = await scheduleProblemFor(scheduleDate, scheduleTime, totalBoxes)
   if (scheduleProblem) return res.status(400).json({ message: scheduleProblem })
   if (deliveryMethod === 'delivery') {
     if (address.length < 10) return res.status(400).json({ message: 'Alamat pengiriman minimal 10 karakter.' })
@@ -253,43 +278,72 @@ app.post('/api/orders', auth, async (req, res) => {
     return res.status(400).json({ message: 'Metode pembayaran wajib dipilih.' })
   }
 
-  const money = orderTotal(product, variant, quantity, deliveryMethod)
+  const subtotal = lines.reduce((sum, line) => sum + unitPrice(line.product, line.variant) * line.quantity, 0)
+  const shipping = deliveryMethod === 'delivery' ? DELIVERY_FEE : 0
+  const total = subtotal + shipping
   const pickupCode = await newPickupCode()
+  const multi = lines.length > 1
+  const first = lines[0]
+  const itemsPayload = multi
+    ? lines.map((line) => ({
+        product_id: line.product.id,
+        name: line.product.name,
+        image: line.product.image,
+        variant: line.variant,
+        quantity: line.quantity,
+        unit_price: unitPrice(line.product, line.variant),
+        subtotal: unitPrice(line.product, line.variant) * line.quantity,
+      }))
+    : null
 
-  const order = await db.transaction(async (transaction) => {
-    const stockUpdate = await transaction.execute(
-      'UPDATE products SET stock = stock - ? WHERE id = ? AND stock >= ?',
-      quantity,
-      product.id,
-      quantity,
-    )
-    if (stockUpdate.rowCount === 0) return null
-    const inserted = await transaction.execute(
-      `INSERT INTO orders
-       (user_id, product_id, product_name, product_image, variant, quantity, total_price,
-        delivery_method, schedule_date, schedule_time, address, recipient_name, recipient_phone,
-        payment_method, status, pickup_code)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'Menunggu Konfirmasi Penjual', ?)
-       RETURNING *`,
-      req.user.id,
-      product.id,
-      product.name,
-      product.image,
-      variant,
-      quantity,
-      money.total,
-      deliveryMethod,
-      scheduleDate,
-      scheduleTime,
-      deliveryMethod === 'delivery' ? address : null,
-      recipientName || req.user.name,
-      recipientPhone || req.user.phone,
-      paymentMethod,
-      pickupCode,
-    )
-    return inserted.rows[0]
-  })
-  if (!order) return res.status(400).json({ message: 'Stok produk baru saja berubah. Muat ulang halaman dan coba lagi.' })
+  let stockProblem = false
+  const order = await db
+    .transaction(async (transaction) => {
+      for (const [productId, boxes] of quantityByProduct) {
+        const stockUpdate = await transaction.execute(
+          'UPDATE products SET stock = stock - ? WHERE id = ? AND stock >= ?',
+          boxes,
+          productId,
+          boxes,
+        )
+        if (stockUpdate.rowCount === 0) {
+          stockProblem = true
+          throw new Error('STOCK_CHANGED')
+        }
+      }
+      const inserted = await transaction.execute(
+        `INSERT INTO orders
+         (user_id, product_id, product_name, product_image, variant, quantity, total_price,
+          delivery_method, schedule_date, schedule_time, address, recipient_name, recipient_phone,
+          payment_method, status, pickup_code, items)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'Menunggu Konfirmasi Penjual', ?, ?)
+         RETURNING *`,
+        req.user.id,
+        first.product.id,
+        multi ? `${first.product.name} + ${lines.length - 1} lainnya` : first.product.name,
+        first.product.image,
+        multi ? `${lines.length} varian` : first.variant,
+        totalBoxes,
+        total,
+        deliveryMethod,
+        scheduleDate,
+        scheduleTime,
+        deliveryMethod === 'delivery' ? address : null,
+        recipientName || req.user.name,
+        recipientPhone || req.user.phone,
+        paymentMethod,
+        pickupCode,
+        itemsPayload ? JSON.stringify(itemsPayload) : null,
+      )
+      return inserted.rows[0]
+    })
+    .catch((error) => {
+      if (error.message === 'STOCK_CHANGED') return null
+      throw error
+    })
+  if (!order) {
+    return res.status(400).json({ message: 'Stok produk baru saja berubah. Muat ulang halaman dan coba lagi.' })
+  }
   res.status(201).json({ order })
 })
 
@@ -298,6 +352,11 @@ app.put('/api/orders/:id', auth, async (req, res) => {
   if (!order) return res.status(404).json({ message: 'Pesanan tidak ditemukan.' })
   if (order.status !== 'Menunggu Konfirmasi Penjual') {
     return res.status(400).json({ message: 'Pesanan sudah diproses penjual dan tidak bisa diubah.' })
+  }
+  if (Array.isArray(order.items) && order.items.length > 1) {
+    return res
+      .status(400)
+      .json({ message: 'Pesanan berisi beberapa cheesecake. Batalkan pesanan ini lalu buat pesanan baru.' })
   }
 
   const product =
@@ -378,15 +437,27 @@ app.post('/api/orders/:id/cancel', auth, async (req, res) => {
   if (order.status === 'Selesai') return res.status(400).json({ message: 'Pesanan selesai tidak dapat dibatalkan.' })
   const reason = String(req.body.reason || '').trim()
   if (reason.length < 5) return res.status(400).json({ message: 'Alasan pembatalan minimal 5 karakter.' })
-  // Stok dikembalikan karena pesanan dibatalkan.
+  // Stok dikembalikan karena pesanan dibatalkan (satu atau beberapa cheesecake).
+  const restore = []
+  if (Array.isArray(order.items) && order.items.length > 0) {
+    const byProduct = new Map()
+    for (const item of order.items) {
+      if (!item.product_id) continue
+      byProduct.set(item.product_id, (byProduct.get(item.product_id) ?? 0) + Number(item.quantity ?? 0))
+    }
+    for (const [productId, boxes] of byProduct) restore.push([productId, boxes])
+  } else if (order.product_id) {
+    restore.push([order.product_id, order.quantity])
+  }
+
   const canceledOrder = await db.transaction(async (transaction) => {
     const updated = await transaction.execute(
       "UPDATE orders SET status = 'Dibatalkan', cancel_reason = ? WHERE id = ? RETURNING *",
       reason,
       order.id,
     )
-    if (order.product_id) {
-      await transaction.execute('UPDATE products SET stock = stock + ? WHERE id = ?', order.quantity, order.product_id)
+    for (const [productId, boxes] of restore) {
+      await transaction.execute('UPDATE products SET stock = stock + ? WHERE id = ?', boxes, productId)
     }
     return updated.rows[0]
   })

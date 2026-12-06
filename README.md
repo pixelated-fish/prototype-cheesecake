@@ -78,7 +78,7 @@ public/images/     # foto produk cheesecake
 | GET    | `/api/products`             | Daftar produk                                  |
 | GET    | `/api/schedule`             | Slot pickup/delivery + sisa kapasitas batch    |
 | GET    | `/api/orders`               | Pesanan milik pengguna yang login              |
-| POST   | `/api/orders`               | Buat pesanan (T01)                             |
+| POST   | `/api/orders`               | Buat pesanan (satu item atau beberapa item keranjang) |
 | PUT    | `/api/orders/:id`           | Koreksi pesanan saat masih menunggu konfirmasi |
 | POST   | `/api/orders/:id/cancel`    | Batalkan pesanan + alasan                      |
 | POST   | `/api/orders/:id/complete`  | Pembeli menyelesaikan pesanan setelah siap/dikirim |
@@ -101,6 +101,7 @@ public/images/     # foto produk cheesecake
 - Dashboard penjual memuat ulang data otomatis tiap 20 detik dan memberi notifikasi saat ada pesanan atau komplain baru.
 - Jadwal pickup dibatasi ke tanggal batch (19–20 Desember 2026) dan setiap slot jam punya kapasitas 10 box. Sisa kapasitas tampil di pemilih jadwal dan divalidasi ulang di server.
 - Setiap pesanan mendapat **kode serah-terima** 6 karakter yang tampil di halaman pembeli dan dashboard penjual sebagai verifikasi saat pickup/kirim.
+- Pembeli bisa menaruh beberapa cheesecake di **keranjang** (tersimpan di browser) lalu checkout sekali. Pesanan disimpan sebagai satu order dengan rincian `items`, satu kode pickup, dan stok setiap produk dipotong sesuai jumlahnya. Di halaman detail tersedia pilihan **Pesan Sekarang** atau **Masukkan ke Keranjang**.
 - Status komplain: **Baru → Diproses → Selesai**, dengan tanggapan penjual yang tampil di halaman Pesanan pembeli.
 - Penjual bisa menambah cheesecake baru, menambah stok, serta menambah/menghapus varian dari Dashboard Penjualan (bagian **Katalog & stok**).
 - Database production berada di Neon; reset atau hapus data melalui dashboard/SQL Neon.

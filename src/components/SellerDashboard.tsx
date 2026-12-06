@@ -335,7 +335,9 @@ export default function SellerDashboard({
                           {order.product_name}
                         </h2>
                         <p className="text-xs text-cocoa">
-                          {order.variant} • {order.quantity} box
+                          {order.items && order.items.length > 1
+                            ? `${order.quantity} box • ${order.items.length} cheesecake`
+                            : `${order.variant} • ${order.quantity} box`}
                         </p>
                       </div>
                       <StatusPill status={order.status} method={order.delivery_method} />
@@ -349,6 +351,23 @@ export default function SellerDashboard({
                     </div>
                   </div>
                 </div>
+
+                {order.items && order.items.length > 1 && (
+                  <ul className="mt-2 space-y-1 rounded-2xl bg-sand/50 px-3 py-2">
+                    {order.items.map((item) => (
+                      <li
+                        key={`${item.name}-${item.variant}`}
+                        className="flex items-start justify-between gap-2 text-[11px]"
+                      >
+                        <span className="min-w-0 text-cocoa">
+                          <span className="font-bold text-brown">{item.quantity}×</span> {item.name}{' '}
+                          <span className="text-cocoa/80">• {item.variant}</span>
+                        </span>
+                        <span className="shrink-0 font-semibold text-brown">{rupiah(item.subtotal)}</span>
+                      </li>
+                    ))}
+                  </ul>
+                )}
 
                 <div className="mt-3 grid gap-2 sm:grid-cols-2">
                   <div className="rounded-2xl bg-sand/60 px-3 py-2.5">

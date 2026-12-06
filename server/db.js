@@ -120,6 +120,7 @@ async function initializeSchema() {
       status TEXT NOT NULL DEFAULT 'Menunggu Konfirmasi Penjual',
       cancel_reason TEXT,
       pickup_code TEXT UNIQUE,
+      items JSONB,
       created_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP
     );
 
@@ -147,6 +148,9 @@ async function initializeSchema() {
     CREATE INDEX IF NOT EXISTS idx_chats_order ON chats(order_id);
     CREATE INDEX IF NOT EXISTS idx_complaints_order ON complaints(order_id);
   `)
+
+  // Pesanan lama belum punya kolom items (pesanan multi-cheesecake).
+  await pool.query('ALTER TABLE orders ADD COLUMN IF NOT EXISTS items JSONB')
 
   await db.transaction(async (transaction) => {
     for (const product of SEED_PRODUCTS) {

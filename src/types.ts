@@ -28,6 +28,17 @@ export type User = {
 
 export type DeliveryMethod = 'pickup' | 'delivery'
 
+/** Satu cheesecake di dalam pesanan (dipakai saat pesanan berisi >1 item). */
+export type OrderItem = {
+  product_id: number | null
+  name: string
+  image: string
+  variant: string
+  quantity: number
+  unit_price: number
+  subtotal: number
+}
+
 export type Order = {
   id: number
   user_id: number
@@ -47,6 +58,7 @@ export type Order = {
   status: string
   cancel_reason: string | null
   pickup_code: string | null
+  items: OrderItem[] | null
   created_at: string
 }
 
@@ -114,10 +126,26 @@ export type ProductInput = {
   variants: Variant[]
 }
 
-export type Draft = {
+/** Item keranjang yang disimpan di browser. */
+export type CartItem = {
+  productId: number
+  name: string
+  image: string
+  variant: string
+  quantity: number
+  unitPrice: number
+  stock: number
+}
+
+/** Satu baris cheesecake yang akan dipesan (dari detail atau keranjang). */
+export type DraftItem = {
   product: Product
   variant: string
   quantity: number
+}
+
+export type Draft = {
+  items: DraftItem[]
   delivery: DeliveryMethod
   scheduleDate: string
   scheduleTime: string
