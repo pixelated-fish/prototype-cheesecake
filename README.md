@@ -80,7 +80,7 @@ public/images/     # foto produk cheesecake
 | GET    | `/api/orders`               | Pesanan milik pengguna yang login              |
 | POST   | `/api/orders`               | Buat pesanan (satu item atau beberapa item keranjang) |
 | PUT    | `/api/orders/:id`           | Koreksi pesanan saat masih menunggu konfirmasi |
-| POST   | `/api/orders/:id/cancel`    | Batalkan pesanan + alasan                      |
+| POST   | `/api/orders/:id/cancel`    | Batalkan pesanan + alasan (hanya saat menunggu konfirmasi) |
 | POST   | `/api/orders/:id/complete`  | Pembeli menyelesaikan pesanan setelah siap/dikirim |
 | POST   | `/api/complaints`           | Ajukan komplain                                |
 | GET    | `/api/chats/:orderId`       | Riwayat chat (pemilik pesanan atau penjual)    |

@@ -361,7 +361,7 @@ export default function Orders({
                   >
                     <AlertTriangle size={14} /> Komplain
                   </button>
-                  {!canceled && !isFinished(order.status) && (
+                  {canEdit(order.status) && (
                     <button
                       type="button"
                       onClick={() => setCancelTarget(order)}

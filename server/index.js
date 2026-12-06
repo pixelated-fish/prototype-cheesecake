@@ -435,6 +435,12 @@ app.post('/api/orders/:id/cancel', auth, async (req, res) => {
   if (!order) return res.status(404).json({ message: 'Pesanan tidak ditemukan.' })
   if (order.status === 'Dibatalkan') return res.status(400).json({ message: 'Pesanan sudah dibatalkan.' })
   if (order.status === 'Selesai') return res.status(400).json({ message: 'Pesanan selesai tidak dapat dibatalkan.' })
+  // Setelah penjual mulai membuat pesanan, pembatalan hanya bisa lewat penjual.
+  if (order.status !== 'Menunggu Konfirmasi Penjual') {
+    return res
+      .status(400)
+      .json({ message: 'Pesanan sudah mulai dibuat sehingga tidak bisa dibatalkan sendiri. Hubungi penjual lewat chat.' })
+  }
   const reason = String(req.body.reason || '').trim()
   if (reason.length < 5) return res.status(400).json({ message: 'Alasan pembatalan minimal 5 karakter.' })
   // Stok dikembalikan karena pesanan dibatalkan (satu atau beberapa cheesecake).
